@@ -1,4 +1,4 @@
-"""SolPay MCP — fail-closed x402 v2 spending gate & MCP bridge for Solana USDC."""
+"""Local x402 v2 spending gate and MCP stdio bridge for Solana USDC."""
 
 __version__ = "0.1.0"
 

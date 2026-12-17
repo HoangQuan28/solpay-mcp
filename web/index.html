@@ -928,7 +928,7 @@
     return "";
   }
 
-  /* ---------- Rendering: Discover & Health ---------- */
+  // Rendering: Discover & Health
 
   function renderDiscover(payload) {
     var root = isObj(payload) ? payload : {};
@@ -991,7 +991,7 @@
     node.className = base + (tone ? " " + tone : "");
   }
 
-  /* ---------- Rendering: Preview tables ---------- */
+  // Rendering: Preview tables
 
   function addCell(row, value, className) {
     var td = document.createElement("td");
@@ -1077,7 +1077,7 @@
     }
   }
 
-  /* ---------- Rendering: Probe ---------- */
+  // Rendering: Probe
 
   function makeCard(label, value, mono) {
     var card = el("div", "card");
@@ -1176,7 +1176,7 @@
     }
   }
 
-  /* ---------- Rendering: Ledger ---------- */
+  // Rendering: Ledger
 
   function pickFirst(obj, keys) {
     for (var i = 0; i < keys.length; i++) {
@@ -1240,7 +1240,7 @@
     $("ledger-summary").textContent = summaryParts.join(" · ");
   }
 
-  /* ---------- Loaders ---------- */
+  // Loaders
 
   function loadDiscover() {
     showError("discover-error", "");
@@ -1290,7 +1290,7 @@
     });
   }
 
-  /* ---------- Probe submit ---------- */
+  // Probe submit
 
   function handleProbe(event) {
     event.preventDefault();
@@ -1349,7 +1349,7 @@
     });
   }
 
-  /* ---------- Wire up ---------- */
+  // Wire up
 
   document.getElementById("probe-form").addEventListener("submit", handleProbe);
   document.getElementById("refresh-all").addEventListener("click", refreshAll);
