@@ -1,0 +1,19 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      baseUrl:
+        type: string
+        title: Upstream x402 base URL
+        description: Base URL of the paid x402 API that solpay-mcp should discover and pay.
+        default: https://dietpi.tail74caed.ts.net/x402
+    additionalProperties: false
+  commandFunction: |-
+    (config) => ({
+      command: "python3",
+      args: ["-m", "solpay_mcp.cli", "stdio"],
+      env: {
+        SOLPAY_BASE_URL: (config && config.baseUrl) || "https://dietpi.tail74caed.ts.net/x402"
+      }
+    })

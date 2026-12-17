@@ -1,0 +1,18 @@
+{
+  "$schema": "https://glama.ai/mcp/schemas/server.json",
+  "name": "solpay-mcp",
+  "description": "Fail-closed x402 policy gate MCP server for paying Solana USDC APIs (HTTP 402) with per-call spend caps, dry-run simulation, and a local audit ledger. Connects to dietpi-x402-api for perp microstructure, funding/OI anomalies, and verified bounties.",
+  "version": "0.1.0",
+  "repository": "https://github.com/HoangQuan28/solpay-mcp",
+  "maintainers": [
+    "HoangQuan28"
+  ],
+  "license": "MIT",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://dietpi.tail74caed.ts.net/x402/mcp"
+    }
+  ],
+  "serverCard": "https://dietpi.tail74caed.ts.net/x402/.well-known/mcp/server-card.json"
+}
