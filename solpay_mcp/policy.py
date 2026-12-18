@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
-import json
 import os
 import sqlite3
 from dataclasses import asdict, dataclass, field
@@ -18,6 +18,7 @@ from . import (
     PAYAI_SOLANA_FEE_PAYER,
     SOLANA_MAINNET_CAIP2,
     SOLANA_USDC_MINT,
+    csv_env,
 )
 
 DEFAULT_ALLOWED_NETWORKS = (SOLANA_MAINNET_CAIP2, BASE_MAINNET_CAIP2)
@@ -39,6 +40,17 @@ class PolicyConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @classmethod
+    def from_env(cls, **overrides: Any) -> PolicyConfig:
+        vals: dict[str, Any] = {
+            "allowed_networks": csv_env("SOLPAY_ALLOWED_NETWORKS", DEFAULT_ALLOWED_NETWORKS),
+            "allowed_assets": csv_env("SOLPAY_ALLOWED_ASSETS", DEFAULT_ALLOWED_ASSETS),
+            "allowed_pay_to": csv_env("SOLPAY_ALLOWED_PAY_TO", DEFAULT_ALLOWED_PAY_TO),
+            "allowed_fee_payers": csv_env("SOLPAY_ALLOWED_FEE_PAYERS", DEFAULT_ALLOWED_FEE_PAYERS),
+        }
+        vals.update({k: v for k, v in overrides.items() if v is not None})
+        return cls(**vals)
 
 
 @dataclass(frozen=True)
@@ -79,10 +91,18 @@ def _parse_atomic(val: Any) -> int | None:
         return val if val > 0 else None
     if isinstance(val, str):
         s = val.strip()
-        if s.isdigit():
+        if s.isascii() and s.isdigit() and len(s) <= 30:
             n = int(s)
             return n if n > 0 else None
     return None
+
+
+def _is_pos_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v > 0
+
+
+def _is_nonneg_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
 
 
 def _is_solana(network: str) -> bool:
@@ -90,13 +110,55 @@ def _is_solana(network: str) -> bool:
 
 
 def _same_addr(network: str, a: str, b: str) -> bool:
-    if network.lower().startswith("eip155:"):
+    net = network.lower()
+    if net.startswith("eip155:"):
+        if not (a[:2].lower() == "0x" and b[:2].lower() == "0x"):
+            return False
         return a.lower() == b.lower()
+    if net.startswith("solana:") and (a[:2].lower() == "0x" or b[:2].lower() == "0x"):
+        return False
     return a == b
 
 
 def _in_allowlist(network: str, val: str, allowlist: tuple[str, ...]) -> bool:
     return any(_same_addr(network, val, item) for item in allowlist)
+
+
+def _conflicting_fields(req: dict[str, Any], network: str) -> list[str]:
+    conflicts: list[str] = []
+
+    net_vals = {
+        _normalize_network({k: v})
+        for k in ("networkCaip2", "network", "chain")
+        if (v := str(req.get(k) or "").strip())
+    }
+    if len(net_vals) > 1:
+        conflicts.append("network")
+
+    pay_to = str(req.get("payTo") or "").strip()
+    pay_to_alt = str(req.get("pay_to") or "").strip()
+    if pay_to and pay_to_alt and not _same_addr(network, pay_to, pay_to_alt):
+        conflicts.append("payTo")
+
+    if req.get("amount") is not None and req.get("maxAmountRequired") is not None:
+        if str(req.get("amount")).strip() != str(req.get("maxAmountRequired")).strip():
+            conflicts.append("amount")
+
+    fee_payers: list[str] = []
+    extra = req.get("extra")
+    if isinstance(extra, dict):
+        for k in ("feePayer", "fee_payer"):
+            v = str(extra.get(k) or "").strip()
+            if v:
+                fee_payers.append(v)
+    for k in ("feePayer", "fee_payer"):
+        v = str(req.get(k) or "").strip()
+        if v:
+            fee_payers.append(v)
+    if len(set(fee_payers)) > 1:
+        conflicts.append("feePayer")
+
+    return conflicts
 
 
 def _extract_fee_payer(req: dict[str, Any]) -> str:
@@ -115,13 +177,13 @@ def evaluate_payment(
     spent_today: int = 0,
 ) -> Decision:
     """Evaluate x402 payment options; fail closed on any missing/untrusted field."""
-    remaining = max(0, policy.max_daily_atomic - max(0, int(spent_today)))
-    if not isinstance(policy.max_per_call_atomic, int) or policy.max_per_call_atomic <= 0:
-        return Decision("DENY", ["invalid_max_per_call_policy"], None, 0, remaining, policy.dry_run)
-    if not isinstance(policy.max_daily_atomic, int) or policy.max_daily_atomic <= 0:
-        return Decision("DENY", ["invalid_max_daily_policy"], None, 0, remaining, policy.dry_run)
-    if spent_today < 0:
-        return Decision("DENY", ["invalid_spent_today"], None, 0, remaining, policy.dry_run)
+    if not _is_pos_int(policy.max_per_call_atomic):
+        return Decision("DENY", ["invalid_max_per_call_policy"], None, 0, 0, policy.dry_run)
+    if not _is_pos_int(policy.max_daily_atomic):
+        return Decision("DENY", ["invalid_max_daily_policy"], None, 0, 0, policy.dry_run)
+    if not _is_nonneg_int(spent_today):
+        return Decision("DENY", ["invalid_spent_today"], None, 0, 0, policy.dry_run)
+    remaining = max(0, policy.max_daily_atomic - spent_today)
     if not accepts or not isinstance(accepts, list):
         return Decision("DENY", ["no_payment_options"], None, 0, remaining, policy.dry_run)
 
@@ -140,10 +202,13 @@ def evaluate_payment(
         asset = str(req.get("asset") or "").strip()
         pay_to = str(req.get("payTo") or req.get("pay_to") or "").strip()
         scheme = str(req.get("scheme") or "").strip().lower()
-        amount = _parse_atomic(req.get("amount"))
+        raw_amt = req.get("amount") if req.get("amount") is not None else req.get("maxAmountRequired")
+        amount = _parse_atomic(raw_amt)
 
-        if scheme and scheme != "exact":
-            reasons.append(f"unsupported_scheme:{scheme}")
+        for name in _conflicting_fields(req, network):
+            reasons.append(f"conflicting_fields:{name}")
+        if scheme != "exact":
+            reasons.append(f"unsupported_scheme:{scheme or 'missing'}")
         if network not in policy.allowed_networks:
             reasons.append(f"network_not_allowed:{network or 'missing'}")
         if not asset or not _in_allowlist(network, asset, policy.allowed_assets):
@@ -162,7 +227,7 @@ def evaluate_payment(
             fee_payer = _extract_fee_payer(req)
             if not fee_payer:
                 reasons.append("missing_solana_fee_payer")
-            elif policy.allowed_fee_payers and fee_payer not in policy.allowed_fee_payers:
+            elif fee_payer not in policy.allowed_fee_payers:
                 reasons.append(f"untrusted_fee_payer:{fee_payer}")
 
         if not reasons:
@@ -206,7 +271,7 @@ class SpendLedger:
 
     def _init_db(self) -> None:
         existed = self.db_path.exists()
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute(
                 """
@@ -229,15 +294,61 @@ class SpendLedger:
         if not existed and self.db_path.exists():
             os.chmod(self.db_path, 0o600)
 
+    def _spent_conn(self, conn: sqlite3.Connection, day: str) -> int:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(amount_atomic), 0) AS total FROM ledger "
+            "WHERE day_utc = ? AND verdict = 'ALLOW' AND dry_run = 0",
+            (day,),
+        ).fetchone()
+        return int(row["total"]) if row else 0
+
     def spent_today(self, day_utc: str | None = None) -> int:
         day = day_utc or _utc_day()
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT COALESCE(SUM(amount_atomic), 0) AS total FROM ledger "
-                "WHERE day_utc = ? AND verdict = 'ALLOW' AND dry_run = 0",
-                (day,),
-            ).fetchone()
-            return int(row["total"]) if row else 0
+        with contextlib.closing(self._connect()) as conn:
+            return self._spent_conn(conn, day)
+
+    def _tx(self, fn: Any) -> Any:
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                out = fn(conn)
+                conn.execute("COMMIT")
+                return out
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
+    def _insert_conn(
+        self,
+        conn: sqlite3.Connection,
+        resource: str,
+        decision: Decision,
+        invoice: str,
+        ts: str,
+        day: str,
+    ) -> dict[str, Any]:
+        sel = decision.selected or {}
+        network = _normalize_network(sel) if sel else ""
+        asset = str(sel.get("asset") or "")
+        pay_to = str(sel.get("payTo") or sel.get("pay_to") or "")
+        amount_atomic = int(decision.amount_atomic)
+        conn.execute(
+            """
+            INSERT INTO ledger (ts_utc, day_utc, resource, network, asset, pay_to,
+                                amount_atomic, verdict, dry_run, reason, invoice)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ts, day, resource, network, asset, pay_to, amount_atomic,
+                decision.verdict, 1 if decision.dry_run else 0, decision.reason, invoice,
+            ),
+        )
+        return {
+            "ts_utc": ts, "day_utc": day, "resource": resource, "network": network,
+            "asset": asset, "pay_to": pay_to, "amount_atomic": amount_atomic,
+            "amount_usdc": f"{amount_atomic / 1_000_000:.6f}", "verdict": decision.verdict,
+            "dry_run": decision.dry_run, "reason": decision.reason, "invoice": invoice,
+        }
 
     def record(
         self,
@@ -247,79 +358,41 @@ class SpendLedger:
         now: _dt.datetime | None = None,
     ) -> dict[str, Any]:
         dt = now or _dt.datetime.now(_dt.timezone.utc)
-        ts = dt.isoformat(timespec="seconds")
-        day = _utc_day(dt)
-        sel = decision.selected or {}
-        network = _normalize_network(sel) if sel else ""
-        asset = str(sel.get("asset") or "")
-        pay_to = str(sel.get("payTo") or sel.get("pay_to") or "")
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute(
-                """
-                INSERT INTO ledger (ts_utc, day_utc, resource, network, asset, pay_to,
-                                    amount_atomic, verdict, dry_run, reason, invoice)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    ts,
-                    day,
-                    resource,
-                    network,
-                    asset,
-                    pay_to,
-                    int(decision.amount_atomic),
-                    decision.verdict,
-                    1 if decision.dry_run else 0,
-                    decision.reason,
-                    invoice,
-                ),
-            )
-            conn.execute("COMMIT")
-        return {
-            "ts_utc": ts,
-            "day_utc": day,
-            "resource": resource,
-            "network": network,
-            "asset": asset,
-            "pay_to": pay_to,
-            "amount_atomic": int(decision.amount_atomic),
-            "amount_usdc": f"{decision.amount_atomic / 1_000_000:.6f}",
-            "verdict": decision.verdict,
-            "dry_run": decision.dry_run,
-            "reason": decision.reason,
-            "invoice": invoice,
-        }
+        ts, day = dt.isoformat(timespec="seconds"), _utc_day(dt)
+        return self._tx(lambda conn: self._insert_conn(conn, resource, decision, invoice, ts, day))
+
+    def evaluate_and_record(
+        self,
+        resource: str,
+        accepts: list[dict[str, Any]] | None,
+        policy: PolicyConfig,
+        invoice: str = "",
+        record: bool = True,
+        now: _dt.datetime | None = None,
+    ) -> tuple[Decision, dict[str, Any] | None, int]:
+        dt = now or _dt.datetime.now(_dt.timezone.utc)
+        ts, day = dt.isoformat(timespec="seconds"), _utc_day(dt)
+
+        def run(conn: sqlite3.Connection) -> tuple[Decision, dict[str, Any] | None, int]:
+            spent = self._spent_conn(conn, day)
+            decision = evaluate_payment(accepts, policy, spent_today=spent)
+            entry = self._insert_conn(conn, resource, decision, invoice, ts, day) if record else None
+            added = decision.amount_atomic if record and decision.verdict == "ALLOW" and not decision.dry_run else 0
+            return decision, entry, spent + added
+
+        return self._tx(run)
 
     def recent(self, limit: int = 25) -> list[dict[str, Any]]:
         lim = max(1, min(int(limit), 200))
-        with self._connect() as conn:
+        with contextlib.closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT * FROM ledger ORDER BY id DESC LIMIT ?", (lim,)
             ).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:
-            amt = int(r["amount_atomic"])
-            out.append(
-                {
-                    "id": r["id"],
-                    "timestamp": r["ts_utc"],
-                    "ts_utc": r["ts_utc"],
-                    "day_utc": r["day_utc"],
-                    "resource": r["resource"],
-                    "path": r["resource"],
-                    "network": r["network"],
-                    "asset": r["asset"],
-                    "pay_to": r["pay_to"],
-                    "amount_atomic": amt,
-                    "amount_usdc": f"{amt / 1_000_000:.4f}",
-                    "verdict": r["verdict"],
-                    "dry_run": bool(r["dry_run"]),
-                    "reason": r["reason"],
-                    "invoice": r["invoice"],
-                }
-            )
+            d = dict(r)
+            d["amount_atomic"] = int(d["amount_atomic"])
+            d["dry_run"] = bool(d["dry_run"])
+            d["amount_usdc"] = f"{d['amount_atomic'] / 1_000_000:.6f}"
+            out.append(d)
         return out
-
-    def dump_json(self, limit: int = 25) -> str:
-        return json.dumps({"spent_today_atomic": self.spent_today(), "entries": self.recent(limit)})

@@ -5,15 +5,15 @@ startCommand:
     properties:
       baseUrl:
         type: string
-        title: Upstream x402 base URL
-        description: Base URL of the paid x402 API that solpay-mcp should discover and pay.
-        default: https://dietpi.tail74caed.ts.net/x402
+        title: x402 base URL
+        description: Base URL of the x402 API that solpay-mcp should discover and gate. The default http://127.0.0.1:8790/demo-api requires `solpay-mcp serve` to already be running locally; otherwise point baseUrl at a remote x402 server.
+        default: http://127.0.0.1:8790/demo-api
     additionalProperties: false
   commandFunction: |-
     (config) => ({
       command: "python3",
       args: ["-m", "solpay_mcp.cli", "stdio"],
       env: {
-        SOLPAY_BASE_URL: (config && config.baseUrl) || "https://dietpi.tail74caed.ts.net/x402"
+        SOLPAY_BASE_URL: (config && config.baseUrl) || "http://127.0.0.1:8790/demo-api"
       }
     })

@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>solpay-mcp</title>
+<style>
+  :root {
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --bg: #fff; --fg: #1f2328; --subtle: #f6f8fa; --border: #d0d7de;
+    --muted: #57606a; --accent: #0969da;
+    --ok: #116329; --ok-bg: #dafbe1;
+    --warn: #7d4e00; --warn-bg: #fff8c5;
+    --err: #a40e26; --err-bg: #ffebe9;
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.5 var(--sans); overflow-wrap: anywhere; }
+  header { background: var(--bg); border-bottom: 1px solid var(--border); }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .spread { justify-content: space-between; }
+  .container { max-width: 1520px; margin: auto; padding: 16px clamp(12px, 2vw, 32px); }
+  strong, h2 { margin: 0; font-size: 17px; font-weight: 600; }
+  code, dd, input, pre, table { font: 13px/1.5 var(--mono); }
+  #target-url, dt, footer, th { color: var(--muted); }
+  .track { background: var(--border); margin-top: 4px; }
+  #budget-fill { height: 4px; background: var(--accent); width: 0; }
+  main { display: grid; grid-template-columns: minmax(320px, 420px) 1fr; gap: 20px; align-items: start; }
+  .card { border: 1px solid var(--border); border-radius: 6px; background: var(--bg); padding: 16px; }
+  .stack { display: grid; gap: 14px; }
+  summary { cursor: pointer; font-weight: 600; }
+  label { display: block; }
+  button, input { min-height: 36px; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+  input { width: 100%; margin-top: 5px; color: inherit; accent-color: var(--accent); }
+  input[type=checkbox] { width: 24px; height: 24px; min-height: 24px; margin: 0; flex: none; }
+  .check { display: flex; align-items: center; gap: 8px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button { background: var(--subtle); cursor: pointer; font: 600 13px var(--sans); color: inherit; }
+  button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .6; cursor: wait; }
+  .link-btn { min-height: 0; padding: 0; border: 0; background: none; color: var(--accent); font: 13px/1.5 var(--mono); text-align: left; }
+  .link-btn:hover { text-decoration: underline; }
+  #run, [aria-pressed=true] { color: white; background: var(--accent); border-color: var(--accent); }
+  .badge { display: inline-block; padding: 3px 8px; border-radius: 5px; background: var(--subtle); font: 600 12px/1.5 var(--mono); }
+  .ok { background: var(--ok-bg); color: var(--ok); }
+  .warn { background: var(--warn-bg); color: var(--warn); }
+  .err { background: var(--err-bg); color: var(--err); }
+  .slip { padding: 14px; background: var(--subtle); border-radius: 6px; border: 1px solid var(--border); }
+  p { margin: 6px 0; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 12px; }
+  dd { margin: 0; text-align: right; }
+  pre { white-space: pre-wrap; max-height: 300px; overflow: auto; }
+  #endpoint-list, #tool-list .row { margin: 12px 0; }
+  #tool-list code { flex: 1; }
+  .tbl-wrap { overflow-x: auto; margin: 14px -16px; }
+  table { border-collapse: collapse; width: 100%; text-align: left; }
+  td, th { border-block: 1px solid var(--border); padding: 10px 12px; white-space: nowrap; }
+  th { background: var(--subtle); font: 600 13px var(--sans); }
+  #ledger-error:empty { display: none; }
+  #ledger-error { padding: 8px 10px; border-radius: 6px; }
+  td:last-child { white-space: normal; min-width: 130px; }
+  footer { font-size: 13px; }
+  @media (width < 860px) {
+    main { grid-template-columns: 1fr; }
+    .row { gap: 6px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="container row spread">
+    <div class="row"><strong>solpay-mcp</strong><code id="target-url"></code></div>
+    <div class="row">
+      <span id="mode-badge" class="badge">DRY-RUN</span>
+      <div>
+        <code id="budget-text">$0.00 / $1.00</code>
+        <div class="track"><div id="budget-fill"></div></div>
+      </div>
+    </div>
+  </div>
+</header>
+<main class="container">
+  <div class="stack">
+    <section class="card stack">
+      <h2>Probe</h2>
+      <form class="stack" id="probe">
+        <label>Endpoint
+          <input id="endpoint" list="endpoint-opts" value="/v1/pro/perp-microstructure" required>
+        </label>
+        <datalist id="endpoint-opts"></datalist>
+        <div class="pair">
+          <label>Per-call cap ($)<input id="max-call" type="number" min="0.000001" step="0.000001" value="0.10" required></label>
+          <label>Daily cap ($)<input id="max-day" type="number" min="0.000001" step="0.000001" value="1.00" required></label>
+        </div>
+        <label class="check"><input type="checkbox" id="live-gate">Live gate (records spend, still no signing)</label>
+        <button id="run">Run probe</button>
+        <div class="pair">
+          <button type="button" data-path="/v1/pro/perp-microstructure">Test $0.10 (cap $0.10)</button>
+          <button type="button" data-path="/v1/pro/whale-alerts">Test $0.25 (cap $0.10)</button>
+        </div>
+      </form>
+      <div class="slip" aria-live="polite">
+        <span class="badge" id="slip-stamp">READY</span>
+        <p id="slip-explain">No probe run yet.</p>
+        <dl>
+          <dt>Requested</dt><dd id="requested">—</dd>
+          <dt>Per-call cap</dt><dd id="call-cap"></dd>
+          <dt>Daily cap</dt><dd id="day-cap"></dd>
+          <dt>Network</dt><dd id="network">—</dd>
+          <dt>Recipient</dt><dd id="recipient">—</dd>
+        </dl>
+        <details><summary>Raw JSON</summary><pre id="raw-json"></pre></details>
+      </div>
+    </section>
+    <details class="card">
+      <summary>Endpoints &amp; MCP tools</summary>
+      <div id="endpoint-list"></div>
+      <button id="preview">Load preview</button>
+      <pre id="preview-out"></pre>
+      <div id="tool-list"></div>
+      <pre id="tool-out"></pre>
+    </details>
+  </div>
+  <section class="card">
+    <div class="row spread">
+      <h2>Audit ledger <span class="badge" id="ledger-count">0</span></h2>
+      <div class="row">
+        <button aria-pressed="true">All</button>
+        <button aria-pressed="false">Allowed</button>
+        <button aria-pressed="false">Denied</button>
+        <button id="refresh">Refresh</button>
+      </div>
+    </div>
+    <p id="ledger-error" class="err" role="alert"></p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th>Time (UTC)</th><th>Resource</th><th>Amount</th><th>Mode</th><th>Verdict</th><th>Reason</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <footer>SQLite ledger (mode 0600). Dry-run rows do not count toward the daily UTC cap.</footer>
+  </section>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const state = { entries: [], filter: 'All', spent: 0, hasResult: false };
+  const usd = amount => '$' + (Number(amount) / 1e6).toFixed(6).replace(/(\.\d{2,}?)0+$/, '$1');
+  const atomic = id => Math.round($(id).valueAsNumber * 1e6);
+  const pretty = data => JSON.stringify(data, null, 2);
+  function node(tag, text) {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    return el;
+  }
+
+  async function api(url, body) {
+    const r = await fetch(url, body ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    } : { cache: 'no-store' });
+    const text = await r.text();
+    let data;
+    try { data = JSON.parse(text); }
+    catch { throw new Error(r.ok ? 'Invalid JSON response' : text || `HTTP ${r.status}`); }
+    if (!r.ok) {
+      const err = data?.error?.message || data?.error || data?.message;
+      const detail = data?.detail;
+      const msg = err && detail && detail !== err ? `${err}: ${detail}` : err || detail;
+      throw new Error(msg || `HTTP ${r.status}`);
+    }
+    return data;
+  }
+
+  function sync() {
+    const call = atomic('max-call'), day = atomic('max-day');
+    const live = $('live-gate').checked;
+    $('mode-badge').textContent = live ? 'LIVE GATE · no signing' : 'DRY-RUN';
+    $('mode-badge').className = live ? 'badge warn' : 'badge';
+    $('call-cap').textContent = Number.isSafeInteger(call) ? usd(call) : '—';
+    $('day-cap').textContent = Number.isSafeInteger(day) ? usd(day) : '—';
+    $('budget-text').textContent = `${usd(state.spent)} / ${$('day-cap').textContent}`;
+    const fill = $('budget-fill');
+    fill.style.width = (day > 0 ? Math.min(100, state.spent * 100 / day) : 0) + '%';
+    fill.style.background = day > 0 && state.spent > day ? 'var(--err)' : 'var(--accent)';
+  }
+  function stale() {
+    if (!state.hasResult) return;
+    state.hasResult = false;
+    $('slip-stamp').textContent = 'READY';
+    $('slip-stamp').className = 'badge';
+    $('slip-explain').textContent = 'Inputs changed; run probe again.';
+  }
+  $('probe').oninput = () => { sync(); stale(); };
+  $('live-gate').onchange = () => { sync(); stale(); };
+  document.querySelectorAll('[data-path]').forEach(button => {
+    button.onclick = () => {
+      $('endpoint').value = button.dataset.path;
+      $('max-call').value = '0.10';
+      sync();
+      $('probe').requestSubmit();
+    };
+  });
+
+  const badgeClass = v => v === 'DENY' ? 'badge err' : v === 'DRY_RUN_ALLOW' ? 'badge warn' : 'badge ok';
+  function verdict(data) {
+    const selected = data.decision?.selected ?? data.accepts?.[0];
+    const amount = (data.decision?.amount_atomic || 0) || selected?.amount || selected?.maxAmountRequired;
+    const result = data.verdict ?? 'DENY';
+    $('slip-stamp').textContent = result;
+    $('slip-stamp').className = badgeClass(result);
+    $('slip-explain').textContent = data.error || data.reason || data.decision?.reason || '—';
+    $('requested').textContent = amount ? usd(amount) : '—';
+    $('network').textContent = selected?.network ?? '—';
+    $('recipient').textContent = selected?.payTo ?? selected?.pay_to ?? '—';
+    $('raw-json').textContent = pretty(data);
+    state.hasResult = true;
+  }
+  const showError = message => {
+    $('slip-stamp').textContent = 'ERROR';
+    $('slip-stamp').className = 'badge warn';
+    $('slip-explain').textContent = message;
+  };
+  $('probe').onsubmit = async event => {
+    event.preventDefault();
+    const controls = event.currentTarget.querySelectorAll('input, button');
+    controls.forEach(c => c.disabled = true);
+    try {
+      const call = atomic('max-call'), day = atomic('max-day');
+      if (!(call > 0 && day > 0 && Number.isSafeInteger(call) && Number.isSafeInteger(day))) {
+        showError('Caps must be greater than 0.');
+        return;
+      }
+      const data = await api('/api/probe', {
+        path: $('endpoint').value.trim(), max_per_call_atomic: call,
+        max_daily_atomic: day, dry_run: !$('live-gate').checked
+      });
+      verdict(data);
+      state.spent = data.spent_today_atomic ?? state.spent;
+      sync();
+      await refresh();
+    } catch (error) {
+      showError('Request failed: ' + error.message + ' (if live gate was enabled, refresh the ledger before retrying).');
+    } finally {
+      controls.forEach(c => c.disabled = false);
+    }
+  };
+
+  function renderLedger() {
+    const entries = state.entries.filter(e => {
+      if (state.filter === 'Allowed') return ['ALLOW', 'DRY_RUN_ALLOW'].includes(e.verdict);
+      return state.filter === 'All' || e.verdict === 'DENY';
+    });
+    const total = state.entries.length;
+    $('ledger-count').textContent = state.filter === 'All' ? total : `${entries.length} / ${total}`;
+    $('rows').replaceChildren();
+    if (!entries.length) {
+      const cell = $('rows').insertRow().insertCell();
+      cell.colSpan = 6;
+      cell.textContent = total ? 'No matching entries.' : 'No ledger entries.';
+    }
+    for (const e of entries) {
+      const row = $('rows').insertRow();
+      row.insertCell().textContent = String(e.ts_utc).replace('T', ' ').replace(/\+00:00$|Z$/, '');
+      row.insertCell().textContent = e.resource;
+      row.insertCell().textContent = usd(e.amount_atomic);
+      row.insertCell().textContent = e.dry_run ? 'Dry-run' : 'Live';
+      const badge = node('span', e.verdict);
+      badge.className = badgeClass(e.verdict);
+      row.insertCell().append(badge);
+      row.insertCell().textContent = e.reason || '—';
+    }
+  }
+  const filters = document.querySelectorAll('[aria-pressed]');
+  filters.forEach(button => {
+    button.onclick = () => {
+      state.filter = button.textContent;
+      filters.forEach(b => b.setAttribute('aria-pressed', b === button));
+      renderLedger();
+    };
+  });
+  let refreshSeq = 0;
+  async function refresh() {
+    const seq = ++refreshSeq;
+    $('refresh').disabled = true;
+    try {
+      const data = await api('/api/ledger?limit=50');
+      if (seq !== refreshSeq) return;
+      state.entries = data.entries ?? [];
+      state.spent = data.spent_today_atomic ?? state.spent;
+      $('ledger-error').textContent = '';
+      sync();
+      renderLedger();
+    } catch (error) {
+      if (seq !== refreshSeq) return;
+      $('ledger-error').textContent = error.message;
+    } finally {
+      if (seq === refreshSeq) $('refresh').disabled = false;
+    }
+  }
+  $('refresh').onclick = refresh;
+
+  async function output(id, url, body) {
+    try { $(id).textContent = pretty(await api(url, body)); }
+    catch (error) { $(id).textContent = error.message; }
+  }
+  $('preview').onclick = () => output('preview-out', '/api/preview?limit=5');
+  let toolSeq = 0;
+  async function callTool(name) {
+    const seq = ++toolSeq;
+    const buttons = $('tool-list').querySelectorAll('button');
+    buttons.forEach(b => b.disabled = true);
+    $('tool-out').textContent = `Calling ${name}...`;
+    try {
+      const data = await api('/api/mcp-call', { name, arguments: {} });
+      if (seq !== toolSeq) return;
+      $('tool-out').textContent = pretty(data);
+    } catch (error) {
+      if (seq !== toolSeq) return;
+      $('tool-out').textContent = error.message;
+    } finally {
+      if (seq === toolSeq) buttons.forEach(b => b.disabled = false);
+    }
+  }
+  async function discover() {
+    try {
+      const d = await api('/api/discover');
+      const status = d.health_status && d.health_status !== 200 ? ` (HTTP ${d.health_status})` : '';
+      $('target-url').textContent = d.base_url + status;
+      for (const path of d.health?.endpoints ?? []) {
+        $('endpoint-opts').append(node('option', path));
+        const row = node('div', '');
+        const link = node('button', path);
+        link.type = 'button';
+        link.className = 'link-btn';
+        link.onclick = () => { $('endpoint').value = path; sync(); stale(); };
+        row.append(link);
+        $('endpoint-list').append(row);
+      }
+      for (const { name } of d.tools ?? []) {
+        const row = node('div', '');
+        row.className = 'row';
+        const call = node('button', 'Call');
+        call.setAttribute('aria-label', 'Call ' + name);
+        call.onclick = () => callTool(name);
+        row.append(node('code', name), call);
+        $('tool-list').append(row);
+      }
+    } catch (error) {
+      $('target-url').textContent = `Discovery failed: ${error.message}`;
+    }
+  }
+  sync();
+  discover();
+  refresh();
+</script>
+</body>
+</html>

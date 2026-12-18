@@ -1,120 +1,109 @@
 # solpay-mcp
 
-Local spending-limit gate and MCP stdio bridge for HTTP 402 (x402) APIs on Solana USDC.
+A local spending-limit gate for AI agents that call paid x402 APIs with Solana USDC.
 
-I built this after putting a small paid MCP API on a 4GB DietPi (`https://dietpi.tail74caed.ts.net/x402`, `$0.10` USDC per call via PayAI). Once I pointed AI agents at it, I didn't want a loop or bad prompt draining a wallet with no cap.
+`solpay-mcp` sits between your agent and any API that charges per request with HTTP 402 (`x402`). It decodes the payment request, checks allowlists and spending caps, and returns `DRY_RUN_ALLOW`, `ALLOW`, or `DENY`. Every HTTP 402 decision goes into a local SQLite audit ledger. It never stores private keys and defaults to dry-run.
 
-`solpay-mcp` sits between your agent (or browser) and the remote API. It fetches the `HTTP 402` challenge, decodes the payment terms, checks them against local allowlists and caps, and logs every decision to SQLite. It defaults to `dry_run=True` and never touches private keys.
+It ships with a built-in local demo x402 API, so the whole flow runs offline: no external server, no wallet, no network. `solpay_mcp/web/index.html` uses system fonts only and makes no external requests (zero CDN).
 
-## How it works
-
-```
-Agent / MCP client / Browser (127.0.0.1:8790)
-  |
-  v
-solpay-mcp (Python 3 stdlib, no keys)
-  - decode PAYMENT-REQUIRED (v2 base64, v1 JSON, or MCP JSON-RPC error)
-  - check network, mint, payTo, Solana feePayer, per-call cap, daily UTC cap
-  - log verdict (DRY_RUN_ALLOW / ALLOW / DENY) to SQLite ledger (mode 0600)
-  |
-  v
-Remote x402 API (default: https://dietpi.tail74caed.ts.net/x402)
-  - Solana USDC (solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp) via PayAI
-  - Base USDC (eip155:8453) fallback
-```
-
-## Quickstart
-
-Requires Python 3.10+. No third-party packages to install.
+## Run it
+Requires Python 3.10+ and the standard library only.
 
 ```bash
-git clone https://github.com/HoangQuan28/solpay-mcp.git
-cd solpay-mcp
-
-# Check upstream health, SEP-2127 server card, and MCP tools
-./bin/solpay-mcp discover --json
-
-# Pull the free preview snapshot
-./bin/solpay-mcp preview --limit 3 --json
-
-# Probe a paid endpoint (dry-run by default)
-./bin/solpay-mcp probe /v1/pro/perp-microstructure --json
-
-# Force a DENY by setting the cap below $0.10 (100000 atomic USDC)
-./bin/solpay-mcp probe /v1/pro/perp-microstructure --max-per-call 50000 --json
-
-# Start the local dashboard on http://127.0.0.1:8790
 ./bin/solpay-mcp serve
 ```
 
-Pass `--live-gate` to `probe` if you want `ALLOW` instead of `DRY_RUN_ALLOW`. Even then, the CLI never signs or broadcasts a transaction. Your own wallet/caller handles signing and retries with `PAYMENT-SIGNATURE` or `X-PAYMENT`.
+Open <http://127.0.0.1:8790>. That process on `127.0.0.1:8790` serves `/` (the dashboard), `/api/*` (JSON helpers), and `/demo-api/*` (the built-in demo x402 API).
 
-## Policy checks (fail-closed)
+Drive the CLI against the same server in another terminal:
 
-If a field is missing, malformed, or outside the allowlist, the rail is rejected:
+```bash
+./bin/solpay-mcp discover --json
+./bin/solpay-mcp preview --limit 3 --json
+
+# $0.10 call fits default $0.10 cap, so DRY_RUN_ALLOW
+./bin/solpay-mcp probe /v1/pro/perp-microstructure --json
+
+# $0.25 call exceeds the cap, so DENY
+./bin/solpay-mcp probe /v1/pro/whale-alerts --json
+
+# Lower the cap to $0.05, so even the $0.10 call is DENY
+./bin/solpay-mcp probe /v1/pro/perp-microstructure --max-per-call 50000 --json
+```
+
+`probe` accepts any clean relative path starting with `/`; it blocks `..`, backslashes, CRLF, `//`, and full schemes/hosts. Pass `--live-gate` for `ALLOW` instead of `DRY_RUN_ALLOW`. `--live-gate` and `--no-record` cannot be combined (a live gate always keeps the ledger record). Signing stays outside the gate: the CLI never signs or broadcasts a transaction.
+
+## CLI flags and allowlists
+Both `probe` and `stdio` accept `--max-per-call`, `--max-daily`, `--live-gate`, `--no-record`, `--allow-pay-to`, and `--allow-fee-payer`. Both share the same atomic SQLite spend ledger at `~/.cache/solpay-mcp/ledger.sqlite` (mode `0600`); override the directory with `SOLPAY_STATE_DIR`.
+
+Allowlists can also be set with environment variables (comma-separated; an empty string denies all):
+
+- `SOLPAY_ALLOWED_NETWORKS`
+- `SOLPAY_ALLOWED_ASSETS`
+- `SOLPAY_ALLOWED_PAY_TO`
+- `SOLPAY_ALLOWED_FEE_PAYERS`
+
+## Built-in demo x402 API
+Base URL: `http://127.0.0.1:8790/demo-api`.
+
+| Endpoint (under `/demo-api`) | Price | Result |
+|---|---|---|
+| `GET /v1/free/status` | Free | HTTP 200 JSON status |
+| `GET /v1/free/preview?limit=N` | Free | HTTP 200 JSON preview with 5 static rows |
+| `GET /v1/pro/perp-microstructure` | `$0.10 USDC` | HTTP 402 with x402 v2 `PAYMENT-REQUIRED` |
+| `GET /v1/pro/whale-alerts` | `$0.25 USDC` | HTTP 402; over the default cap, so `DENY` |
+| `GET /v1/catalog` or `GET /.well-known/x402` | Free | Catalog of the demo endpoints |
+| `GET /health` | Free | Status; `facilitator_enabled: false` (`none (local demo)`) |
+| `GET /.well-known/mcp/server-card.json` | Free | MCP server card |
+| `POST /mcp` | Free / 402 demo | MCP JSON-RPC |
+
+`POST /mcp` supports `initialize`, `notifications/initialized`, `ping`, `tools/list`, and `tools/call`.
+
+The 402 challenges use mainnet `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`, USDC mint `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`, a demo `payTo`, and the PayAI `feePayer` address, so the default policy works offline. Point at any real x402 server with `--base-url` or `SOLPAY_BASE_URL`.
+
+## Policy checks
+If a field is missing, malformed, or outside the allowlist, the request is denied.
 
 | Check | Default | On failure |
 |---|---|---|
-| Probe path (HTTP server) | `/v1/pro/*` or `/mcp` (no `..`, no scheme) | `DENY` (HTTP 400) |
+| Probe path | Clean relative path starting with `/`; blocks `..`, `\`, CRLF, `//`, schemes/hosts | `DENY` (HTTP 400) |
 | Network (CAIP-2) | Solana mainnet, Base mainnet | `DENY` |
 | Asset | Solana USDC mint, Base USDC | `DENY` |
 | Recipient (`payTo`) | Configured server addresses | `DENY` |
-| Solana `feePayer` | PayAI facilitator (`require_fee_payer=True`) | `DENY` |
-| Amount | Positive integer string, `<= 100000` atomic (`$0.10`) | `DENY` |
+| Solana `feePayer` | PayAI facilitator | `DENY` |
+| Amount | Positive integer or ASCII digit string, `<= 100000` atomic (`$0.10`) | `DENY` |
 | Daily UTC spend | `spent_today + amount <= 1000000` (`$1.00`) | `DENY` |
 
 Solana rails are checked first; if none match, the gate falls back to Base. Dry-run decisions are written to the audit table but do not count toward `spent_today`.
 
-The ledger lives at `~/.cache/solpay-mcp/ledger.sqlite` (override directory with `SOLPAY_STATE_DIR`).
-
 ## MCP stdio bridge
-
-To expose a remote x402 MCP server to a local stdio client (Claude Desktop, Cursor, etc.):
+Requests are forwarded to `POST <base_url>/mcp`. If the server returns a `payment_required` error, the bridge attaches the gate verdict under `_solpay_gate`.
 
 ```json
 {
   "mcpServers": {
     "solpay-mcp": {
       "command": "python3",
-      "args": ["-m", "solpay_mcp.cli", "stdio"]
+      "args": ["-m", "solpay_mcp.cli", "stdio"],
+      "env": {"SOLPAY_BASE_URL": "http://127.0.0.1:8790/demo-api"}
     }
   }
 }
 ```
 
-Requests are forwarded to `POST <base_url>/mcp`. If the server returns a `payment_required` error, the bridge attaches the gate verdict under `_solpay_gate`.
-
-## Docker
-
+## Docker, tests, files
 ```bash
 docker build -t solpay-mcp .
-docker run --rm -p 8790:8790 solpay-mcp
-```
-
-## Tests
-
-```bash
-# Offline unit tests (18 tests)
+docker run --rm -p 127.0.0.1:8790:8790 -v solpay-data:/home/app/.cache/solpay-mcp solpay-mcp
 python3 -m unittest discover -s tests -v
-
-# Include live probe against the DietPi upstream (19 tests)
-SOLPAY_LIVE=1 python3 -m unittest discover -s tests -v
 ```
 
-## Files
+The volume keeps the SQLite ledger across container restarts. `pip install .` works too and bundles `solpay_mcp/web/index.html` via package data, so the installed server serves the dashboard as well.
 
-- `solpay_mcp/policy.py`: allowlist evaluation and atomic SQLite spend ledger.
-- `solpay_mcp/client.py`: x402 v1/v2/MCP decoder, HTTP helpers, stdio proxy.
-- `solpay_mcp/server.py`: local `ThreadingHTTPServer` bound to `127.0.0.1` by default.
-- `solpay_mcp/cli.py`: CLI entry point (`bin/solpay-mcp`).
-- `web/index.html`: single-file dashboard (no CDN, no build step, `textContent` only).
-- `glama.json`, `smithery.yaml`: MCP directory manifests.
-- `Dockerfile`, `pyproject.toml`: container and package metadata.
+The server is meant for loopback only. `/api/*` rejects unknown `Host` headers (DNS rebinding) and, on POST, requires any `Origin` header to match `Host` (CSRF). Main files: `solpay_mcp/policy.py` (allowlist checks, atomic SQLite ledger), `solpay_mcp/client.py` (x402 decoder, HTTP helpers, stdio proxy), `solpay_mcp/server.py` (local server for `/`, `/api/*`, `/demo-api/*`), `solpay_mcp/cli.py` (CLI entry point), and `solpay_mcp/web/index.html` (single-file dashboard using system fonts, no CDN, no build step).
 
 ## Security
-
 Non-custodial by design. `solpay-mcp` never reads, stores, or transmits private keys or seed phrases. Signing stays outside the gate.
 
 ## License
-
 MIT.

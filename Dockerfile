@@ -12,7 +12,8 @@ COPY pyproject.toml README.md LICENSE ./
 COPY solpay_mcp ./solpay_mcp
 
 RUN useradd --create-home --shell /usr/sbin/nologin --uid 10001 app \
-    && chown -R app:app /app
+    && mkdir -p /home/app/.cache/solpay-mcp \
+    && chown -R app:app /app /home/app/.cache
 
 USER app
 

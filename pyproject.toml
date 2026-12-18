@@ -34,4 +34,4 @@ packages = ["solpay_mcp"]
 include-package-data = true
 
 [tool.setuptools.package-data]
-solpay_mcp = ["*.json", "*.txt"]
+solpay_mcp = ["*.json", "*.txt", "web/*.html"]
